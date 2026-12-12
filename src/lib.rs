@@ -1,4 +1,8 @@
-use std::{fs::File, io::{BufReader, Read}, path::Path};
+use std::{
+    fs::File,
+    io::{BufReader, Read},
+    path::Path,
+};
 
 use crate::decode::{ChunkGenerator, ProgressImage, render};
 
@@ -91,7 +95,7 @@ pub fn draw(image: Image, size: usize) {
 #[test]
 pub fn test() {
     let image = render(
-        &ChunkGenerator::new(File::open(Path::new("/home/zenyt/something.png")).unwrap()).collect(),
+        &ChunkGenerator::new(File::open(Path::new("/home/zenyt/zenyt.png")).unwrap()).collect(),
     )
     .unwrap();
     println!();

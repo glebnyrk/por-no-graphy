@@ -1,7 +1,10 @@
-use std::io::Read;
 use flate2::read::ZlibDecoder;
+use std::io::Read;
 
-use crate::{Image, Pixel, crc, utils::{bpp, channels, paeth_predictor}};
+use crate::{
+    Image, Pixel, crc,
+    utils::{bpp, channels, paeth_predictor},
+};
 
 #[derive(Clone)]
 pub struct Chunk {
@@ -9,6 +12,10 @@ pub struct Chunk {
     t: u32,
     data: Vec<u8>,
 }
+/// Streamed iterator over PNG chunks. Does signature checking itself, so you can just do:
+/// ```ignore
+/// ChunkGenerator::new(File::open(Path::new("cat.png")))
+/// ```
 pub struct ChunkGenerator<R: Read> {
     pointer: usize,
     checked: bool,
@@ -65,6 +72,7 @@ impl<R: Read> Iterator for ChunkGenerator<R> {
     }
 }
 impl<R: Read> ChunkGenerator<R> {
+    /// The right way to make [`ChunkGenerator`]
     pub fn new(stream: R) -> ChunkGenerator<R> {
         ChunkGenerator {
             checked: false,
@@ -73,6 +81,9 @@ impl<R: Read> ChunkGenerator<R> {
         }
     }
 }
+/// A PNG can be rendered even if it is not loaded completely.
+/// So a [`ProgressImage`] is returned by [`render()`] and in the most cases, if you open a file it will return [`Full(Image)`]
+/// But in web, you might want to render image while it is still being loaded. In this case, you can receive [`Part(Image)`]
 #[derive(Clone)]
 pub enum ProgressImage {
     Full(Image),
@@ -90,8 +101,10 @@ pub(crate) struct IHDR {
     pub filter: u8,
     pub interlace: u8,
 }
+/// Error got when decoding an image
+#[derive(Clone, Copy, Debug)]
 pub enum ImageErrorKind {
-    InvalidSize(u32,u32),
+    InvalidSize(u32, u32),
     UnrecognizedChunk,
     UnrecognizedFilter,
     UnrecognizedFilterMethod,
@@ -103,8 +116,12 @@ pub enum ImageErrorKind {
     ZLibError,
 }
 impl IHDR {
-    fn valid(&self) -> Result<(),ImageErrorKind> {
-        if self.width > 0x7FFF_FFFF || self.height > 0x7FFF_FFFF || self.width == 0 || self.height == 0 {
+    fn valid(&self) -> Result<(), ImageErrorKind> {
+        if self.width > 0x7FFF_FFFF
+            || self.height > 0x7FFF_FFFF
+            || self.width == 0
+            || self.height == 0
+        {
             return Err(ImageErrorKind::InvalidSize(self.width, self.height));
         }
         match (self.color_type,self.bit_depth) {
@@ -116,18 +133,18 @@ impl IHDR {
             _ => return Err(ImageErrorKind::UnrecognizedColorScheme)
         }
         if self.filter != 0 {
-            return Err(ImageErrorKind::UnrecognizedFilterMethod)
+            return Err(ImageErrorKind::UnrecognizedFilterMethod);
         }
         if self.compression != 0 {
-            return Err(ImageErrorKind::UnrecognizedCompression)
+            return Err(ImageErrorKind::UnrecognizedCompression);
         }
         if self.interlace > 1 {
-            return Err(ImageErrorKind::UnrecognizedInterlacing)
+            return Err(ImageErrorKind::UnrecognizedInterlacing);
         }
-        if self.interlace == 0 {
+        if self.interlace == 1 {
             todo!("Adam7 is not supported yet")
         }
-        return Ok(())
+        return Ok(());
     }
 }
 fn read_ihdr(c: &Chunk) -> Option<IHDR> {
@@ -212,13 +229,15 @@ fn split_to_pixels(data: &[u8], ihdr: IHDR) -> Vec<Pixel> {
             (4, _) => todo!(),
             (6, 8) => pixels.push(Pixel::rgba8m(&data[p..])),
             (6, 16) => pixels.push(Pixel::rgba16m(&data[p..])),
-            (_, _) => unimplemented!(),
+            (_, _) => unreachable!(), //checked it before in ihdr.valid()
         };
         p += bpp(ihdr) as usize;
     }
     return pixels;
 }
-pub fn render(chunks: &Vec<Chunk>) -> Result<ProgressImage, ImageErrorKind> {
+/// The function you are trying to find in this module!!!
+/// Takes chunks, you loaded and returns you an image (or an error, if the image is corrupted)
+pub fn render(chunks: &[Chunk]) -> Result<ProgressImage, ImageErrorKind> {
     if chunks.len() == 0 {
         return Ok(ProgressImage::NotEnough);
     }
@@ -226,23 +245,26 @@ pub fn render(chunks: &Vec<Chunk>) -> Result<ProgressImage, ImageErrorKind> {
         Some(v) => v,
         _ => return Err(ImageErrorKind::IHDRCorrupt),
     };
-    
+    ihdr.valid()?;
     let compressed = merge_idat(chunks);
     let width = (ihdr.width * ihdr.bit_depth as u32 * channels(ihdr) - 1) / 8 + 1;
     let mut data = Vec::new();
-    ZlibDecoder::new(&compressed[..]).read_to_end(&mut data).ok().ok_or(ImageErrorKind::ZLibError)?;
+    ZlibDecoder::new(&compressed[..])
+        .read_to_end(&mut data)
+        .ok()
+        .ok_or(ImageErrorKind::ZLibError)?;
     let unfiltered = unfilter(&data, width as usize, bpp(ihdr) as usize)?;
     let pixels = split_to_pixels(&unfiltered, ihdr);
     let image = Image {
         width: ihdr.width,
         height: ihdr.height,
-        data: pixels
+        data: pixels,
     };
     if chunks.last().unwrap().t != 0x49454E44 {
-        return Ok(ProgressImage::Part(image))
+        return Ok(ProgressImage::Part(image));
     } else if image.data.len() as u64 == image.width as u64 * image.height as u64 {
-        return Ok(ProgressImage::Full(image))
+        return Ok(ProgressImage::Full(image));
     } else {
-        return Err(ImageErrorKind::Corrupt)
+        return Err(ImageErrorKind::Corrupt);
     }
 }
