@@ -4,17 +4,21 @@ use std::{
     path::Path,
 };
 
-use crate::decode::{ChunkGenerator, ProgressImage, render};
+use crate::{
+    decode::{ChunkGenerator, ProgressImage, render},
+    encode::{EncodingOptions, encode},
+};
 
 pub mod crc;
 pub mod decode;
+pub mod encode;
 mod utils;
 #[derive(Clone, Copy)]
 pub struct Pixel {
-    r: u16,
-    g: u16,
-    b: u16,
-    a: u16,
+    pub(crate) r: u16,
+    pub(crate) g: u16,
+    pub(crate) b: u16,
+    pub(crate) a: u16,
 }
 impl Pixel {
     pub fn new(v: u32) -> Pixel {
@@ -62,7 +66,26 @@ impl Pixel {
             a: 255 * 257,
         }
     }
+    pub fn to_rgb16m(&self) -> Vec<u8> {
+        vec![
+            (self.r / 256) as u8,
+            self.r as u8,
+            (self.g / 256) as u8,
+            self.g as u8,
+            (self.b / 256) as u8,
+            self.b as u8,
+        ]
+    }
+    pub fn to_rgb8m(&self) -> Vec<u8> {
+        vec![
+            (self.r / 257) as u8,
+            (self.g / 257) as u8,
+            (self.b / 257) as u8,
+        ]
+    }
 }
+/// An abstract image structure
+/// Contains only size and pixels inside
 #[derive(Clone)]
 pub struct Image {
     width: u32,
@@ -70,17 +93,48 @@ pub struct Image {
     data: Vec<Pixel>,
 }
 impl Image {
+    /// Fast open of local images. Returns only fully downloaded images
     pub fn open<R: Read>(file: R) -> Option<Image> {
-        let chunks = ChunkGenerator::new(BufReader::new(file)).collect();
+        let chunks: Vec<Chunk> = ChunkGenerator::new(BufReader::new(file)).collect();
         match render(&chunks).unwrap() {
             ProgressImage::Full(i) => Some(i),
-            ProgressImage::Part(i) => Some(i),
+            ProgressImage::Part(_) => None,
             ProgressImage::NotEnough => None,
         }
     }
+    pub fn get_width(&self) -> u32 {
+        return self.width;
+    }
+    pub fn get_height(&self) -> u32 {
+        return self.height;
+    }
+    pub fn new(width: u32, height: u32, mut pixels: Vec<Pixel>) -> Image {
+        pixels.resize(width as usize * height as usize, Pixel::new(0xFFFFFFFF));
+        Image {
+            width,
+            height,
+            data: pixels,
+        }
+    }
+    pub fn get(&self, x: usize, y: usize) -> Option<Pixel> {
+        if x < self.get_width() as usize && y < self.get_height() as usize {
+            return Some(self.data[x + self.get_width() as usize * y]);
+        } else {
+            return None;
+        }
+    }
+    pub fn get_by_index(&self, idx: usize) -> Option<Pixel> {
+        return self.data.get(idx).map(|x| x.clone());
+    }
 }
-
-pub fn draw(image: Image, size: usize) {
+/// So, the Chunk from the PNG documentation
+#[derive(Clone)]
+pub struct Chunk {
+    offset: usize,
+    t: u32,
+    data: Vec<u8>,
+}
+pub fn draw(image: &Image, size: usize) {
     for y in 0..(size * image.height as usize / image.width as usize) {
         for x in 0..size {
             let y = image.height as usize / size * y;
@@ -94,13 +148,16 @@ pub fn draw(image: Image, size: usize) {
 
 #[test]
 pub fn test() {
-    let image = render(
-        &ChunkGenerator::new(File::open(Path::new("/home/zenyt/zenyt.png")).unwrap()).collect(),
-    )
-    .unwrap();
+    let image = Image::open(File::open(Path::new("/home/zenyt/zenyt.png")).unwrap()).unwrap();
     println!();
-    match image {
-        ProgressImage::Full(image) => draw(image, 50),
-        _ => panic!(),
+    draw(&image, 50);
+    let image2: Vec<_> =
+        ChunkGenerator::new(&encode(&image, &EncodingOptions::default())[..]).collect();
+    let image2 = render(&image2);
+    match image2.unwrap() {
+        ProgressImage::Full(i) => draw(&i, 50),
+        ProgressImage::Part(i) => draw(&i, 50),
+        ProgressImage::NotEnough => panic!(),
     }
+    // draw(&image2, 50);
 }

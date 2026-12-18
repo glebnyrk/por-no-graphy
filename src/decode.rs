@@ -2,17 +2,11 @@ use flate2::read::ZlibDecoder;
 use std::io::Read;
 
 use crate::{
-    Image, Pixel, crc,
+    Chunk, Image, Pixel, crc,
     utils::{bpp, channels, paeth_predictor},
 };
 
-#[derive(Clone)]
-pub struct Chunk {
-    offset: usize,
-    t: u32,
-    data: Vec<u8>,
-}
-/// Streamed iterator over PNG chunks. Does signature checking itself, so you can just do:
+/// Streamed iterator over PNG chunks. Checks signature itself, so you can just do:
 /// ```ignore
 /// ChunkGenerator::new(File::open(Path::new("cat.png")))
 /// ```
@@ -27,39 +21,46 @@ impl<R: Read> Iterator for ChunkGenerator<R> {
         if !self.checked {
             let mut sign = [0u8; 8];
             if let Err(_) = self.stream.read_exact(&mut sign) {
+                // panic!();
                 return None; //error??
             }
             if sign == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
                 self.checked = true;
             } else {
+                // panic!();
                 return None; //not a png
             }
             self.pointer = 8;
         }
         let mut len = [0u8; 4];
         if let Err(_) = self.stream.read_exact(&mut len) {
+            //panic!();
             return None; //error, yet another
         }
         let len = u32::from_be_bytes(len.try_into().unwrap());
 
         let mut t = [0u8; 4];
         if let Err(_) = self.stream.read_exact(&mut t) {
+            // panic!();
             return None; //error, yet another
         }
         let t = u32::from_be_bytes(t.try_into().unwrap());
         let mut chunk_data = vec![0u8; len as usize];
         if let Err(_) = self.stream.read_exact(&mut chunk_data) {
+            // panic!();
             return None;
         }
 
         let mut crc = [0u8; 4];
         if let Err(_) = self.stream.read_exact(&mut crc) {
+            // panic!();
             return None; //error, yet another
         }
         let crc = u32::from_be_bytes(crc.try_into().unwrap());
         let calc_crc = crc::update_crc(crc::update_crc(0xFFFFFFFF, &t.to_be_bytes()), &chunk_data)
             ^ 0xFFFFFFFF;
         if crc != calc_crc {
+            panic!();
             return None; //crc error
         }
         let chnk = Chunk {
@@ -210,7 +211,7 @@ fn unfilter(data: &[u8], width: usize, bpp: usize) -> Result<Vec<u8>, ImageError
                 2 => filx.wrapping_add(b),
                 3 => filx.wrapping_add((((a as u16) + (b as u16)) / 2) as u8),
                 4 => filx.wrapping_add(paeth_predictor(a, b, c)),
-                _ => return Err(ImageErrorKind::UnrecognizedFilter),
+                n => return Err(ImageErrorKind::UnrecognizedFilter),
             };
             unf.push(recon_x);
         }
@@ -220,7 +221,7 @@ fn unfilter(data: &[u8], width: usize, bpp: usize) -> Result<Vec<u8>, ImageError
 
 fn split_to_pixels(data: &[u8], ihdr: IHDR) -> Vec<Pixel> {
     let mut p = 0;
-    let mut pixels = Vec::new();
+    let mut pixels = Vec::with_capacity(ihdr.width as usize * ihdr.height as usize);
     while p < data.len() {
         match (ihdr.color_type, ihdr.bit_depth) {
             (0, _) => todo!(),
@@ -254,7 +255,12 @@ pub fn render(chunks: &[Chunk]) -> Result<ProgressImage, ImageErrorKind> {
         .ok()
         .ok_or(ImageErrorKind::ZLibError)?;
     let unfiltered = unfilter(&data, width as usize, bpp(ihdr) as usize)?;
-    let pixels = split_to_pixels(&unfiltered, ihdr);
+    let mut pixels = split_to_pixels(&unfiltered, ihdr);
+    let pixels_loaded = pixels.len();
+    pixels.resize(
+        ihdr.width as usize * ihdr.height as usize,
+        Pixel::rgba8(255, 255, 255, 255),
+    );
     let image = Image {
         width: ihdr.width,
         height: ihdr.height,
@@ -262,7 +268,7 @@ pub fn render(chunks: &[Chunk]) -> Result<ProgressImage, ImageErrorKind> {
     };
     if chunks.last().unwrap().t != 0x49454E44 {
         return Ok(ProgressImage::Part(image));
-    } else if image.data.len() as u64 == image.width as u64 * image.height as u64 {
+    } else if pixels_loaded as u64 == image.width as u64 * image.height as u64 {
         return Ok(ProgressImage::Full(image));
     } else {
         return Err(ImageErrorKind::Corrupt);
